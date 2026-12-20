@@ -1473,112 +1473,63 @@ const isRenderableChild = (value: Child | boolean | null | undefined): value is 
 
 const childKeyOf = (value: Child): Key => (typeof value === 'string' ? null : value.key);
 
-// advance past fibers an earlier child already claimed this pass.
-const skipClaimed = (previous: Fiber[], scan: number, pass: number): number => {
-	while (scan < previous.length && previous[scan].pass === pass) {
-		scan++;
-	}
-
-	return scan;
-};
-
 const matchesInOrder = (candidate: Fiber | undefined, value: Child, key: Key, index: number): boolean =>
 	candidate !== undefined &&
 	candidate.key === key &&
 	(key !== null || candidate.index === index) &&
 	compatible(candidate, value);
 
-// build the key index only after the in-order scan misses.
-const matchChildren = (
-	previous: Fiber[],
-	values: Array<Child | boolean | null>,
-	matches: Array<Fiber | undefined>,
-	pass: number,
-): boolean => {
-	let byKey: Map<number | string, Fiber> | null = null;
-	let scan = 0;
-
-	for (let index = 0; index < values.length; index++) {
-		const value = values[index];
-
-		if (!isRenderableChild(value)) {
-			matches.push(undefined);
-			continue;
-		}
-
-		const key = childKeyOf(value);
-		scan = skipClaimed(previous, scan, pass);
-
-		let match = previous[scan];
-
-		if (matchesInOrder(match, value, key, index)) {
-			scan++;
-		} else if (match === undefined && byKey === null) {
-			matches.push(undefined);
-			continue;
-		} else {
-			if (byKey === null) {
-				byKey = new Map();
-				for (const fiber of previous) {
-					byKey.set(fiber.key ?? fiber.index, fiber);
-				}
-			}
-
-			const indexed = byKey.get(key ?? index);
-			if (indexed === undefined || indexed.pass === pass || !compatible(indexed, value)) {
-				matches.push(undefined);
-				continue;
-			}
-
-			match = indexed;
-		}
-
-		match.pass = pass;
-		matches.push(match);
-	}
-
-	return byKey !== null;
-};
+let lisRuns = /* @__PURE__ */ new Int32Array(0);
+let lisTails = /* @__PURE__ */ new Int32Array(0);
 
 // marks children outside the longest increasing slot subsequence.
-const markMovedChildren = (matches: Array<Fiber | undefined>): Int32Array => {
-	const runs = new Int32Array(matches.length);
-	// tails[length - 1] is the smallest slot that can end a run of that length.
-	const tails: number[] = [];
-	for (let index = 0; index < matches.length; index++) {
+const markMovedChildren = (matches: Array<Fiber | undefined>, start: number, end: number): Int32Array => {
+	if (lisRuns.length < end) {
+		lisRuns = new Int32Array(end);
+		lisTails = new Int32Array(end);
+	}
+	const runs = lisRuns;
+	const tails = lisTails;
+	let tailsLength = 0;
+
+	for (let index = start; index < end; index++) {
 		const match = matches[index];
 		if (match === undefined) {
+			runs[index] = 0;
 			continue;
 		}
 
-		let low = 0;
-		let high = tails.length;
-		while (low < high) {
-			const middle = (low + high) >> 1;
-			if (tails[middle] < match.slot) {
-				low = middle + 1;
-			} else {
-				high = middle;
+		const slot = match.slot;
+		if (tailsLength === 0 || tails[tailsLength - 1] < slot) {
+			tails[tailsLength++] = slot;
+			runs[index] = tailsLength;
+		} else {
+			let low = 0;
+			let high = tailsLength;
+			while (low < high) {
+				const middle = (low + high) >> 1;
+				if (tails[middle] < slot) {
+					low = middle + 1;
+				} else {
+					high = middle;
+				}
 			}
+			tails[low] = slot;
+			runs[index] = low + 1;
 		}
-
-		tails[low] = match.slot;
-		runs[index] = low + 1;
 	}
 
 	// reconstruct the longest increasing subsequence.
-	let remaining = tails.length;
-	for (let index = matches.length - 1; index >= 0; index--) {
+	let remaining = tailsLength;
+	for (let index = end - 1; index >= start; index--) {
 		const run = runs[index];
-		if (run === 0) {
-			continue;
-		}
-
-		if (run === remaining) {
-			runs[index] = 0;
-			remaining--;
-		} else {
-			runs[index] = MOVED_CHILD;
+		if (run !== 0) {
+			if (run === remaining) {
+				runs[index] = 0;
+				remaining--;
+			} else {
+				runs[index] = MOVED_CHILD;
+			}
 		}
 	}
 
@@ -1591,7 +1542,8 @@ const directChildArray = (children: any): Array<Child | boolean | null> | null =
 		return null;
 	}
 
-	for (const child of children) {
+	for (let index = 0; index < children.length; index++) {
+		const child = children[index];
 		switch (typeof child) {
 			case 'object': {
 				if (child !== null && child.$$typeof !== ELEMENT) {
@@ -1618,10 +1570,20 @@ const unwrapSoleFragment = (children: any): any => {
 };
 
 // finds the next claimed child that stays in place.
-const nextKeptChild = (matches: Array<Fiber | undefined>, moves: Int32Array | null, from: number): number => {
+const nextKeptChild = (
+	matches: Array<Fiber | undefined>,
+	moves: Int32Array | null,
+	moveStart: number,
+	moveEnd: number,
+	from: number,
+): number => {
 	for (let index = from; index < matches.length; index++) {
 		const match = matches[index];
-		if (match !== undefined && match.firstHost !== null && (moves === null || moves[index] !== MOVED_CHILD)) {
+		if (
+			match !== undefined &&
+			match.firstHost !== null &&
+			(moves === null || index < moveStart || index >= moveEnd || moves[index] !== MOVED_CHILD)
+		) {
 			return index;
 		}
 	}
@@ -1629,56 +1591,204 @@ const nextKeptChild = (matches: Array<Fiber | undefined>, moves: Int32Array | nu
 	return matches.length;
 };
 
-const reconcileChildren = (
+const canClearContainer = (parent: Fiber | null, end: Node | null): boolean => {
+	if (end !== null || (hasViewTransition && transitionFrame !== null) || parent === null) {
+		return false;
+	}
+	return (
+		parent.kind === FiberKind.Host ||
+		(parent.parent !== null &&
+			parent.parent.kind === FiberKind.Host &&
+			parent.parent.children.length === 1 &&
+			(!hasPortal || parent.kind !== FiberKind.Portal))
+	);
+};
+
+const reconcileSingleChild = (
 	parent: Fiber | null,
 	previous: Fiber[],
-	children: any,
+	single: Child,
 	container: HostContainer,
 	end: Node | null,
 	root: Root,
 ): Fiber[] => {
-	const unwrapped = unwrapSoleFragment(children);
-
-	// flat JSX arrays can feed the diff without a copy.
-	const directValues = directChildArray(unwrapped);
-	const values = directValues ?? (childBuffers[reconcileDepth] ??= []);
-	if (directValues === null) {
-		flattenChildrenInto(unwrapped, values);
+	if (previous.length === 0) {
+		const fiber = reconcileFiber(parent, undefined, single, container, end, root);
+		fiber.index = 0;
+		fiber.slot = 0;
+		return [fiber];
 	}
+	const prev = previous[0];
+	const key = childKeyOf(single);
+	if (prev.key === key && (key !== null || prev.index === 0) && compatible(prev, single)) {
+		const previousFirstHost = prev.firstHost;
+		updateFiber(prev, single, container, end, UpdateFiber.Empty);
+		if (parent !== null && prev.firstHost !== previousFirstHost) {
+			refreshFirstHost(parent);
+		}
+		return previous;
+	}
+	const fiber = reconcileFiber(parent, undefined, single, container, prev.firstHost ?? end, root);
+	fiber.index = 0;
+	fiber.slot = 0;
+	unmountFiber(prev);
+	const next = [fiber];
+	if (hasViewTransition && transitionFrame !== null) {
+		transitionFrame.scopes.push(next);
+	}
+	return next;
+};
 
-	reconcileDepth++;
-
+const reconcileKeyedMiddle = (
+	parent: Fiber | null,
+	previous: Fiber[],
+	values: Array<Child | boolean | null>,
+	prefix: number,
+	container: HostContainer,
+	end: Node | null,
+	root: Root,
+): Fiber[] => {
 	const pass = ++reconcilePass;
+	const previousLength = previous.length;
+	const valuesLength = values.length;
 
-	let next: Fiber[] | null = null;
+	let next: Fiber[] | null = prefix > 0 ? previous.slice(0, prefix) : null;
 	let mounted: Fiber[] | null = null;
 	let matches: Array<Fiber | undefined> = EMPTY_CHILDREN;
 	let moves: Int32Array | null = null;
+	let moveStart = prefix;
+	let moveEnd = prefix;
 	let moved = false;
-	const ops = root.ops;
 
 	try {
-		// plan matches before placement so anchors use valid claims.
-		if (previous.length !== 0) {
-			matches = [];
-			if (matchChildren(previous, values, matches, pass)) {
-				moves = markMovedChildren(matches);
+		if (previousLength !== 0 && valuesLength !== 0) {
+			// oxlint-disable-next-line unicorn/no-new-array
+			matches = new Array<Fiber | undefined>(valuesLength);
+			for (let index = 0; index < prefix; index++) {
+				previous[index].pass = pass;
+			}
+
+			// trim matching suffix before indexing the middle.
+			let previousEnd = previousLength - 1;
+			let valuesEnd = valuesLength - 1;
+			while (previousEnd >= prefix && valuesEnd >= prefix) {
+				const value = values[valuesEnd];
+				if (!isRenderableChild(value)) {
+					matches[valuesEnd--] = undefined;
+					continue;
+				}
+				const key = childKeyOf(value);
+				const candidate = previous[previousEnd];
+				if (
+					candidate.key === key &&
+					(key !== null || candidate.index === valuesEnd) &&
+					compatible(candidate, value)
+				) {
+					candidate.pass = pass;
+					matches[valuesEnd--] = candidate;
+					previousEnd--;
+				} else {
+					break;
+				}
+			}
+
+			// match middle [prefix..valuesEnd] against previous [prefix..previousEnd].
+			if (prefix <= valuesEnd && prefix <= previousEnd) {
+				let byKey: Map<number | string, Fiber> | null = null;
+				let scan = prefix;
+				let lastSlot = prefix > 0 ? previous[prefix - 1].slot : -1;
+				let outOfOrder = false;
+
+				for (let index = prefix; index <= valuesEnd; index++) {
+					const value = values[index];
+					if (!isRenderableChild(value)) {
+						matches[index] = undefined;
+						continue;
+					}
+
+					const key = childKeyOf(value);
+					while (scan <= previousEnd && previous[scan].pass === pass) {
+						scan++;
+					}
+
+					let match: Fiber | undefined;
+					const candidate = scan <= previousEnd ? previous[scan] : undefined;
+					if (candidate !== undefined && matchesInOrder(candidate, value, key, index)) {
+						match = candidate;
+						scan++;
+					} else if (
+						scan + 1 <= previousEnd &&
+						previous[scan + 1].pass !== pass &&
+						matchesInOrder(previous[scan + 1], value, key, index)
+					) {
+						// single-item lookahead handles removals and swap bodies without a map.
+						match = previous[scan + 1];
+						scan += 2;
+					} else if (
+						previousEnd >= scan &&
+						previous[previousEnd].pass !== pass &&
+						matchesInOrder(previous[previousEnd], value, key, index)
+					) {
+						// tail match handles two-element swaps in O(1) without a map.
+						match = previous[previousEnd];
+						previousEnd--;
+					} else if (candidate === undefined && byKey === null) {
+						matches[index] = undefined;
+						continue;
+					} else {
+						if (byKey === null) {
+							byKey = new Map();
+							for (let cursor = prefix; cursor <= previousEnd; cursor++) {
+								const fiber = previous[cursor];
+								if (fiber.pass !== pass) {
+									byKey.set(fiber.key ?? fiber.index, fiber);
+								}
+							}
+						}
+
+						const indexed = byKey.get(key ?? index);
+						if (indexed === undefined || indexed.pass === pass || !compatible(indexed, value)) {
+							matches[index] = undefined;
+							continue;
+						}
+
+						match = indexed;
+						if (match.slot === scan + 1) {
+							scan = match.slot + 1;
+						}
+					}
+
+					match.pass = pass;
+					matches[index] = match;
+					if (match.slot < lastSlot) {
+						outOfOrder = true;
+					} else {
+						lastSlot = match.slot;
+					}
+				}
+
+				if (outOfOrder) {
+					moveStart = prefix;
+					moveEnd = valuesEnd + 1;
+					moves = markMovedChildren(matches, moveStart, moveEnd);
+				}
 			}
 		}
 
 		// place changes before the next child that stays in place.
 		const claimed = matches.length !== 0;
-		let kept = claimed ? 0 : values.length;
+		const ops = root.ops;
+		let kept = claimed ? prefix : valuesLength;
 		let anchor = end;
 
-		for (let index = 0; index < values.length; index++) {
+		for (let index = prefix; index < valuesLength; index++) {
 			const value = values[index];
 			if (!isRenderableChild(value)) {
 				continue;
 			}
 
 			if (kept <= index) {
-				kept = nextKeptChild(matches, moves, index + 1);
+				kept = nextKeptChild(matches, moves, moveStart, moveEnd, index + 1);
 				anchor = kept < matches.length ? matches[kept]!.firstHost : end;
 			}
 
@@ -1692,7 +1802,14 @@ const reconcileChildren = (
 				(mounted ??= []).push(fiber);
 			}
 
-			if (held && moves !== null && moves[index] === MOVED_CHILD && fiber.firstHost !== anchor) {
+			if (
+				held &&
+				moves !== null &&
+				index >= moveStart &&
+				index < moveEnd &&
+				moves[index] === MOVED_CHILD &&
+				fiber.firstHost !== anchor
+			) {
 				forEachNode(fiber, (node) => {
 					ops.push(HostOp.Insert, container, node, anchor);
 				});
@@ -1713,15 +1830,11 @@ const reconcileChildren = (
 		}
 
 		throw error;
-	} finally {
-		if (directValues === null) {
-			values.length = 0;
-		}
-		reconcileDepth--;
 	}
 
 	let removed = false;
-	for (const fiber of previous) {
+	for (let index = prefix; index < previousLength; index++) {
+		const fiber = previous[index];
 		if (fiber.pass !== pass) {
 			unmountFiber(fiber);
 			removed = true;
@@ -1739,6 +1852,164 @@ const reconcileChildren = (
 	}
 
 	return next ?? EMPTY_CHILDREN;
+};
+
+const reconcileChildArray = (
+	parent: Fiber | null,
+	previous: Fiber[],
+	values: Array<Child | boolean | null>,
+	container: HostContainer,
+	end: Node | null,
+	root: Root,
+): Fiber[] => {
+	const previousLength = previous.length;
+	const valuesLength = values.length;
+
+	// update the matching prefix in place before allocating any diff structures.
+	let prefix = 0;
+	let firstHostChanged = false;
+	if (previousLength !== 0) {
+		while (prefix < previousLength && prefix < valuesLength) {
+			const value = values[prefix];
+			if (!isRenderableChild(value)) {
+				break;
+			}
+			const prev = previous[prefix];
+			const key = childKeyOf(value);
+			if (!matchesInOrder(prev, value, key, prefix)) {
+				break;
+			}
+			const nextHost = prefix + 1 < previousLength ? previous[prefix + 1].firstHost : end;
+			const anchor = nextHost ?? nextChildNode(previous, prefix + 2, end);
+			const previousFirstHost = prev.firstHost;
+			updateFiber(prev, value, container, anchor, UpdateFiber.Empty);
+			if (prev.firstHost !== previousFirstHost) {
+				firstHostChanged = true;
+			}
+			prefix++;
+		}
+
+		if (prefix === previousLength && prefix === valuesLength) {
+			if (firstHostChanged && parent !== null) {
+				refreshFirstHost(parent);
+			}
+			return previous;
+		}
+
+		if (prefix === valuesLength) {
+			for (let index = prefix; index < previousLength; index++) {
+				unmountFiber(previous[index]);
+			}
+			previous.length = prefix;
+			if (parent !== null) {
+				refreshFirstHost(parent);
+			}
+			if (hasViewTransition && transitionFrame !== null && prefix > 0) {
+				transitionFrame.scopes.push(previous);
+			}
+			return prefix === 0 ? EMPTY_CHILDREN : previous;
+		}
+
+		if (prefix === previousLength) {
+			let appended = false;
+			try {
+				for (let index = prefix; index < valuesLength; index++) {
+					const value = values[index];
+					if (!isRenderableChild(value)) {
+						continue;
+					}
+					const fiber = reconcileFiber(parent, undefined, value, container, end, root);
+					fiber.index = index;
+					fiber.slot = previous.length;
+					previous.push(fiber);
+					appended = true;
+				}
+			} catch (error) {
+				for (let index = previousLength; index < previous.length; index++) {
+					unmountFiber(previous[index]);
+				}
+				previous.length = previousLength;
+				throw error;
+			}
+			if (parent !== null && (firstHostChanged || (appended && parent.firstHost === null))) {
+				refreshFirstHost(parent);
+			}
+			if (hasViewTransition && transitionFrame !== null && appended) {
+				transitionFrame.scopes.push(previous);
+			}
+			return previous;
+		}
+	}
+
+	return reconcileKeyedMiddle(parent, previous, values, prefix, container, end, root);
+};
+
+const reconcileChildren = (
+	parent: Fiber | null,
+	previous: Fiber[],
+	children: any,
+	container: HostContainer,
+	end: Node | null,
+	root: Root,
+): Fiber[] => {
+	const unwrapped = unwrapSoleFragment(children);
+
+	if (
+		unwrapped == null ||
+		unwrapped === '' ||
+		typeof unwrapped === 'boolean' ||
+		(Array.isArray(unwrapped) && unwrapped.length === 0)
+	) {
+		const previousLength = previous.length;
+		if (previousLength === 0) {
+			return EMPTY_CHILDREN;
+		}
+		if (previousLength > 1 && canClearContainer(parent, end)) {
+			for (let index = 0; index < previousLength; index++) {
+				unmountFiberTree(previous[index]);
+			}
+			root.queues[CommitQueue.Removal].push(() => {
+				container.textContent = '';
+			});
+			return EMPTY_CHILDREN;
+		}
+		for (let index = 0; index < previousLength; index++) {
+			unmountFiber(previous[index]);
+		}
+		return EMPTY_CHILDREN;
+	}
+
+	if (!Array.isArray(unwrapped) && previous.length <= 1) {
+		const type = typeof unwrapped;
+		const single: Child | null =
+			type === 'string'
+				? unwrapped
+				: type === 'number' || type === 'bigint'
+					? String(unwrapped)
+					: type === 'object' && unwrapped.$$typeof === ELEMENT
+						? unwrapped
+						: null;
+
+		if (single !== null) {
+			return reconcileSingleChild(parent, previous, single, container, end, root);
+		}
+	}
+
+	// flat JSX arrays can feed the diff without a copy.
+	const directValues = directChildArray(unwrapped);
+	if (directValues !== null) {
+		return reconcileChildArray(parent, previous, directValues, container, end, root);
+	}
+
+	const values = (childBuffers[reconcileDepth] ??= []);
+	flattenChildrenInto(unwrapped, values);
+	reconcileDepth++;
+	try {
+		return reconcileChildArray(parent, previous, values, container, end, root);
+	} finally {
+		values.length = 0;
+		reconcileDepth--;
+	}
 };
 
 const reconcileInnerChildren = (
