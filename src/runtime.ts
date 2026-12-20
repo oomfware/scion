@@ -81,7 +81,14 @@ const enum FiberFlag {
 	Queued = 1 << 3,
 	// a descendant carries ForceUpdate, so this fiber cannot bail out.
 	SubtreeDirty = 1 << 4,
-	Unmounted = 1 << 5,
+	Svg = 1 << 5,
+	Unmounted = 1 << 6,
+}
+
+const enum HostPropsDiff {
+	Equal,
+	ChildrenOnly,
+	Changed,
 }
 
 const enum UpdateFiber {
@@ -667,24 +674,25 @@ const depsEqual = (previous?: ReadonlyArray<unknown>, next?: ReadonlyArray<unkno
 };
 
 const shallowEqual = (previous: Props, next: Props): boolean => {
+	if (previous === next) {
+		return true;
+	}
 	if (!Object.is(previous.children, next.children)) {
 		return false;
 	}
 
-	const previousKeys = Object.keys(previous);
-	const nextKeys = Object.keys(next);
-	if (previousKeys.length !== nextKeys.length) {
-		return false;
-	}
-
-	for (let index = 0; index < previousKeys.length; index++) {
-		const key = previousKeys[index];
-		if (!Object.is(previous[key], next[key]) || (key !== nextKeys[index] && !Object.hasOwn(next, key))) {
+	let count = 0;
+	for (const key in previous) {
+		count++;
+		if (!Object.is(previous[key], next[key]) || !Object.hasOwn(next, key)) {
 			return false;
 		}
 	}
+	for (const _ in next) {
+		count--;
+	}
 
-	return true;
+	return count === 0;
 };
 
 const subscribeContext = (fiber: Fiber, provider: Fiber | null) => {
@@ -1954,26 +1962,25 @@ const updateFiber = (
 	try {
 		switch (fiber.kind) {
 			case FiberKind.Host: {
-				if (!mounting && shallowEqual(previousProps, vnode.props)) {
-					if (!subtreeUnchanged(fiber)) {
-						updateDirtyChildren(fiber, container, before);
-					}
-					break;
-				}
-
 				const element = fiber.node;
 				if (mounting) {
 					element.__scionFiber = fiber;
-					updateProps(element, previousProps, vnode.props, fiber);
+					mountProps(element, vnode.props, fiber);
 				} else {
+					const diff = diffHostProps(previousProps, vnode.props);
+					if (diff === HostPropsDiff.Equal) {
+						if (!subtreeUnchanged(fiber)) {
+							updateDirtyChildren(fiber, container, before);
+						}
+						break;
+					}
 					// markup replaces the child nodes, so their fibers go now.
 					if (vnode.props.dangerouslySetInnerHTML && fiber.children.length !== 0) {
 						discardChildren(fiber);
 					}
 					// rejected while rendering, where a boundary can catch it, rather than at commit.
 					assertStyleObject(vnode.props.style);
-					// a host re-rendered by its parent usually changes only its children array.
-					if (hostPropsDiffer(previousProps, vnode.props)) {
+					if (diff === HostPropsDiff.Changed) {
 						fiber.root.ops.push(HostOp.Props, element, previousProps, vnode.props, fiber);
 						if (
 							hasViewTransition &&
@@ -1999,13 +2006,14 @@ const updateFiber = (
 						fiber.children = reconcileInnerChildren(fiber, children, element, null);
 					}
 				}
-				if (mounting) {
-					restoreControlled(element);
-					if (vnode.props.defaultValue != null) {
-						applySelectDefault(element, vnode.props);
+				if (vnode.props.value != null || vnode.props.checked != null) {
+					if (mounting) {
+						restoreControlled(element);
+					} else {
+						fiber.root.ops.push(HostOp.RestoreControlled, element);
 					}
-				} else if (isControlled(element)) {
-					fiber.root.ops.push(HostOp.RestoreControlled, element);
+				} else if (mounting && vnode.props.defaultValue != null) {
+					applySelectDefault(element, vnode.props);
 				}
 
 				if (mounting && vnode.props.autoFocus && element instanceof HTMLElement && !isDeactivated(fiber)) {
@@ -2589,13 +2597,16 @@ const createFiber = (
 			return createFiberNode(kind, node, parent, value, root, type);
 		}
 		case FiberKind.Host: {
-			const namespace = hostNamespace(container, type);
-			const element: HostElement =
-				namespace === HTML_NAMESPACE
-					? document.createElement(type)
-					: document.createElementNS(namespace, type);
+			const isSvg = hostNamespace(container, type) !== HTML_NAMESPACE;
+			const element: HostElement = isSvg
+				? document.createElementNS(SVG_NAMESPACE, type)
+				: document.createElement(type);
 			insertNode(root, container, element, before);
-			return createFiberNode(kind, element, parent, value, root, type);
+			const fiber = createFiberNode(kind, element, parent, value, root, type);
+			if (isSvg) {
+				fiber.flags |= FiberFlag.Svg;
+			}
+			return fiber;
 		}
 		default: {
 			return createFiberNode(kind, null, parent, value, root, type);
@@ -3056,19 +3067,40 @@ const mapChildren = (
 
 // #region DOM props
 
-// whether `updateProps` would write anything.
-const hostPropsDiffer = (previous: Props, next: Props): boolean => {
+const diffHostProps = (previous: Props, next: Props): HostPropsDiff => {
+	let count = 0;
 	for (const name in next) {
-		if (name !== 'children' && !Object.is(previous[name], next[name])) {
-			return true;
+		if (name === 'children') {
+			continue;
+		}
+		count++;
+		if (!Object.is(previous[name], next[name])) {
+			return HostPropsDiff.Changed;
 		}
 	}
 	for (const name in previous) {
-		if (name !== 'children' && !Object.hasOwn(next, name)) {
-			return true;
+		if (name === 'children') {
+			continue;
+		}
+		if (--count < 0 || !Object.hasOwn(next, name)) {
+			return HostPropsDiff.Changed;
 		}
 	}
-	return false;
+	if (count !== 0) {
+		return HostPropsDiff.Changed;
+	}
+	return Object.is(previous.children, next.children) ? HostPropsDiff.Equal : HostPropsDiff.ChildrenOnly;
+};
+
+const mountProps = (element: HostElement, next: Props, fiber: Fiber) => {
+	for (const name in next) {
+		if (name !== 'children') {
+			const value = next[name];
+			if (value !== undefined) {
+				setProp(element, name, value, undefined, fiber);
+			}
+		}
+	}
 };
 
 const updateProps = (element: HostElement, previous: Props, next: Props, fiber: Fiber) => {
@@ -3094,13 +3126,24 @@ const setProp = (element: HostElement, name: string, value: any, previous: any, 
 		case 'suppressHydrationWarning': {
 			return;
 		}
-		case 'className':
-		case 'htmlFor': {
-			const attribute = name === 'className' ? 'class' : 'for';
+		case 'className': {
 			if (isAttributeValue(value)) {
-				element.setAttribute(attribute, String(value));
+				if ((fiber.flags & FiberFlag.Svg) === 0) {
+					// oxlint-disable-next-line typescript/no-unsafe-type-assertion
+					(element as HTMLElement).className = String(value);
+				} else {
+					element.setAttribute('class', String(value));
+				}
 			} else {
-				element.removeAttribute(attribute);
+				element.removeAttribute('class');
+			}
+			return;
+		}
+		case 'htmlFor': {
+			if (isAttributeValue(value)) {
+				element.setAttribute('for', String(value));
+			} else {
+				element.removeAttribute('for');
 			}
 			return;
 		}
@@ -3140,7 +3183,16 @@ const setProp = (element: HostElement, name: string, value: any, previous: any, 
 		return;
 	}
 
-	if (name.startsWith('aria-') || name.startsWith('data-') || booleanishAttributes.has(name)) {
+	if (name.startsWith('aria-') || name.startsWith('data-')) {
+		if (isWritableValue(value)) {
+			element.setAttribute(name, String(value));
+		} else {
+			element.removeAttribute(name);
+		}
+		return;
+	}
+
+	if (booleanishAttributes.has(name)) {
 		writeAttribute(element, name, isWritableValue(value) ? String(value) : null);
 		return;
 	}
@@ -3153,56 +3205,8 @@ const setProp = (element: HostElement, name: string, value: any, previous: any, 
 };
 
 // attributes that React writes with mechanically hyphenated names.
-const hyphenatedAttributes = /* @__PURE__ */ new Set([
-	'acceptCharset',
-	'alignmentBaseline',
-	'baselineShift',
-	'clipPath',
-	'clipRule',
-	'colorInterpolation',
-	'colorInterpolationFilters',
-	'colorRendering',
-	'dominantBaseline',
-	'fillOpacity',
-	'fillRule',
-	'floodColor',
-	'floodOpacity',
-	'fontFamily',
-	'fontSize',
-	'fontSizeAdjust',
-	'fontStretch',
-	'fontStyle',
-	'fontVariant',
-	'fontWeight',
-	'glyphOrientationVertical',
-	'httpEquiv',
-	'imageRendering',
-	'letterSpacing',
-	'lightingColor',
-	'markerEnd',
-	'markerMid',
-	'markerStart',
-	'paintOrder',
-	'pointerEvents',
-	'shapeRendering',
-	'stopColor',
-	'stopOpacity',
-	'strokeDasharray',
-	'strokeDashoffset',
-	'strokeLinecap',
-	'strokeLinejoin',
-	'strokeMiterlimit',
-	'strokeOpacity',
-	'strokeWidth',
-	'textAnchor',
-	'textDecoration',
-	'textRendering',
-	'transformOrigin',
-	'unicodeBidi',
-	'vectorEffect',
-	'wordSpacing',
-	'writingMode',
-]);
+const hyphenatedAttribute =
+	/^(?:acceptCharset|alignmentBaseline|baselineShift|clip(?:Path|Rule)$|color(?:Interpolation|Rendering)|dominantBaseline|fill[A-Z]|flood[A-Z]|font[A-Z]|glyphOrientationV|httpEquiv|imageRendering|letterSpacing|lightingColor|marker(?:End|Mid|Start)$|maskType|paintOrder|pointerEvents|shapeRendering|stop[A-Z]|stroke[A-Z]|text(?:Anchor|Decoration|Rendering)$|transformOrigin|unicodeBidi|vectorEffect|wordSpacing|writingMode)/;
 
 const attributeNamespaces: Record<string, string> = {
 	xlink: 'http://www.w3.org/1999/xlink',
@@ -3228,7 +3232,7 @@ const writeAttribute = (element: HostElement, name: string, value: string | null
 		return;
 	}
 
-	const attribute = hyphenatedAttributes.has(name)
+	const attribute = hyphenatedAttribute.test(name)
 		? name.replace(/[A-Z]/g, (character) => `-${character.toLowerCase()}`)
 		: name;
 	if (value === null) {
@@ -3253,18 +3257,7 @@ const isWritableValue = (value: unknown): boolean =>
 
 const isAttributeValue = (value: unknown): boolean => isWritableValue(value) && typeof value !== 'boolean';
 
-const unitless = /* @__PURE__ */ new Set([
-	'aspectRatio',
-	'flex',
-	'flexGrow',
-	'flexShrink',
-	'fontWeight',
-	'lineHeight',
-	'opacity',
-	'order',
-	'zIndex',
-	'zoom',
-]);
+const unitless = /acit|ex(?:s|g|n|p|$)|rph|grid|ows|mnc|ntw|ine[ch]|zoo|^ord|itera|ale$|aspectRatio/i;
 
 type StyleValue = string | number | null | undefined;
 
@@ -3302,7 +3295,7 @@ const setStyle = (
 			continue;
 		}
 		const value =
-			typeof rawValue === 'number' && rawValue !== 0 && !name.startsWith('--') && !unitless.has(name)
+			typeof rawValue === 'number' && rawValue !== 0 && !name.startsWith('--') && !unitless.test(name)
 				? `${rawValue}px`
 				: (rawValue ?? '');
 		if (name.startsWith('--')) {
@@ -3328,14 +3321,26 @@ const handlerKey = (name: string, capture: boolean): `__scion$${string}` => {
 // ignore handlers attached after the current dispatch began.
 let eventClock = 0;
 
+function isDefaultPrevented(this: ScionEvent): boolean {
+	return this.defaultPrevented;
+}
+
+function isPropagationStopped(this: ScionEvent): boolean {
+	return this.cancelBubble;
+}
+
+const noop = () => {};
+
 // libraries written against react feature-detect this surface on the event they
 // are handed — base-ui and radix both do — so every dispatch path has to paint it
 // on before invoking a handler. mutates `event` in place.
 const paintSyntheticSurface = (event: ScionEvent) => {
-	event.nativeEvent ??= event;
-	event.isDefaultPrevented ??= () => event.defaultPrevented;
-	event.isPropagationStopped ??= () => event.cancelBubble;
-	event.persist ??= () => {};
+	if (event.nativeEvent === undefined) {
+		event.nativeEvent = event;
+		event.isDefaultPrevented = isDefaultPrevented;
+		event.isPropagationStopped = isPropagationStopped;
+		event.persist = noop;
+	}
 };
 
 const createEventProxy = (capture: boolean) => {
@@ -3370,12 +3375,20 @@ const createEventProxy = (capture: boolean) => {
 const eventProxy = createEventProxy(false);
 const eventProxyCapture = createEventProxy(true);
 
+const eventSpecs: Record<string, [string, boolean, `__scion$${string}`]> =
+	/* @__PURE__ */ Object.create(null);
+
 const setEvent = (element: HostElement, prop: string, handler: any, fiber: Fiber) => {
-	// pointer capture event names end in `Capture` even for bubble handlers.
-	const capture = prop.endsWith('Capture') && !prop.endsWith('PointerCapture');
-	const reactName = prop.slice(2, capture ? -7 : undefined);
-	const name = eventNames[reactName] ?? reactName.toLowerCase();
-	const key = handlerKey(name, capture);
+	let spec = eventSpecs[prop];
+	if (spec === undefined) {
+		// pointer capture event names end in `Capture` even for bubble handlers.
+		const capture = prop.endsWith('Capture') && !prop.endsWith('PointerCapture');
+		const reactName = prop.slice(2, capture ? -7 : undefined);
+		const name = eventNames[reactName] ?? reactName.toLowerCase();
+		spec = [name, capture, handlerKey(name, capture)];
+		eventSpecs[prop] = spec;
+	}
+	const [name, capture, key] = spec;
 	const proxy = capture ? eventProxyCapture : eventProxy;
 
 	if (typeof handler !== 'function') {
