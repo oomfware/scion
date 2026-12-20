@@ -155,7 +155,9 @@ interface MemoCacheHook extends HookLink {
 
 interface StoreHook extends HookLink {
 	kind: HookKind.Store;
+	effect: () => void | (() => void);
 	getSnapshot: () => any;
+	subscribe: ((notify: () => void) => () => void) | null;
 	value: any;
 }
 
@@ -265,6 +267,7 @@ interface Root {
 	disposed: boolean;
 	dirty: Fiber[];
 	fullRender: boolean;
+	providerCount: number;
 	scheduled: boolean;
 	scheduleReason?: string;
 
@@ -953,33 +956,58 @@ export const useSyncExternalStore = <Snapshot>(
 ): Snapshot => {
 	const fiber = currentFiber!;
 
-	const hook =
-		nextHook(HookKind.Store) ??
-		pushHook<StoreHook>({
-			kind: HookKind.Store,
-			getSnapshot,
-			next: null,
-			value: undefined,
-		});
-
-	hook.getSnapshot = getSnapshot;
-	hook.value = getSnapshot();
-
-	useLayoutEffect(() => {
+	let hook = nextHook(HookKind.Store);
+	if (hook === undefined) {
 		const notify = () => {
-			const value = hook.getSnapshot();
-			if (!Object.is(value, hook.value)) {
-				hook.value = value;
+			const value = store.getSnapshot();
+			if (!Object.is(value, store.value)) {
+				store.value = value;
 				fiber.flags |= FiberFlag.ForceUpdate;
 				scheduleFiber(fiber);
 			}
 		};
+		const store: StoreHook = {
+			kind: HookKind.Store,
+			effect: () => {
+				const unsubscribe = store.subscribe!(notify);
+				notify();
+				return unsubscribe;
+			},
+			getSnapshot,
+			next: null,
+			subscribe: null,
+			value: undefined,
+		};
+		hook = pushHook(store);
+	}
 
-		const unsubscribe = subscribe(notify);
-		notify();
+	hook.getSnapshot = getSnapshot;
+	hook.subscribe = subscribe;
+	hook.value = getSnapshot();
 
-		return unsubscribe;
-	}, [subscribe]);
+	const existing = nextHook(HookKind.Effect);
+	if (!existing || !Object.is(existing.deps?.[0], subscribe)) {
+		const effectHook =
+			existing ??
+			pushHook<EffectHook>({
+				kind: HookKind.Effect,
+				effect: hook.effect,
+				effectKind: EffectKind.Layout,
+				next: null,
+			});
+		effectRestores.push({
+			deps: existing?.deps,
+			effect: effectHook.effect,
+			effectKind: effectHook.effectKind,
+			hook: effectHook,
+		});
+		effectHook.deps = [subscribe];
+		effectHook.effect = hook.effect;
+		effectHook.effectKind = EffectKind.Layout;
+		if (!isDeactivated(fiber)) {
+			queueEffect(fiber, effectHook);
+		}
+	}
 
 	return hook.value;
 };
@@ -1123,6 +1151,7 @@ export const createRoot = (
 		portalCleanups: [],
 		portalEvents: new Set(),
 		portalTargets: new Set(),
+		providerCount: 0,
 		queues: newCommitQueues(),
 		scheduled: false,
 		transitionLane: false,
@@ -2437,6 +2466,9 @@ const updateFiber = (
 				if (!hasContext) {
 					break;
 				}
+				if (mounting) {
+					fiber.root.providerCount++;
+				}
 				const mark = pushProvider(fiber);
 
 				if (!mounting && !Object.is(previousProps.value, vnode.props.value)) {
@@ -2745,6 +2777,8 @@ const rerenderFiber = (fiber: Fiber) => {
 	let container: HostContainer | undefined;
 	let providers: Fiber[] | undefined;
 	let boundary: Fiber | null = null;
+	const needAncestors =
+		(hasContext && fiber.root.providerCount > 0) || (hasViewTransition && transitionFrame !== null);
 	for (let parent = fiber.parent; parent !== null; parent = parent.parent) {
 		switch (parent.kind) {
 			case FiberKind.Host: {
@@ -2752,17 +2786,26 @@ const rerenderFiber = (fiber: Fiber) => {
 				break;
 			}
 			case FiberKind.Portal: {
-				container ??= parent.props.container;
+				if (hasPortal) {
+					container ??= parent.props.container;
+				}
 				break;
 			}
 			case FiberKind.Provider: {
-				(providers ??= []).push(parent);
+				if (hasContext) {
+					(providers ??= []).push(parent);
+				}
 				break;
 			}
 			case FiberKind.ViewTransition: {
-				boundary ??= parent;
+				if (hasViewTransition) {
+					boundary ??= parent;
+				}
 				break;
 			}
+		}
+		if (container !== undefined && !needAncestors) {
+			break;
 		}
 	}
 	container ??= fiber.root.container;
@@ -3159,6 +3202,9 @@ const unmountFiberTree = (fiber: Fiber) => {
 	fiber.flags |= FiberFlag.Unmounted;
 	if (hasActivity && fiber.kind === FiberKind.Activity) {
 		fiber.root.hidden.delete(fiber);
+	}
+	if (hasContext && fiber.kind === FiberKind.Provider) {
+		fiber.root.providerCount--;
 	}
 	if (hasViewTransition && fiber.kind === FiberKind.ViewTransition && isExplicitName(fiber.props.name)) {
 		namedBoundaries--;
