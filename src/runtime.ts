@@ -314,27 +314,27 @@ interface Context<T> {
 
 export const version = '19.2.8-scion';
 
-const ACTIVITY = Symbol.for('react.activity');
-const CONTEXT = Symbol.for('react.context');
-const ELEMENT = Symbol.for('react.transitional.element');
-const ERROR_BOUNDARY = Symbol.for('scion.error-boundary');
-const FORWARD_REF = Symbol.for('react.forward_ref');
-const FRAGMENT = Symbol.for('react.fragment');
-const LAZY = Symbol.for('react.lazy');
-const MEMO = Symbol.for('react.memo');
-const MEMO_CACHE_SENTINEL = Symbol.for('react.memo_cache_sentinel');
-const PORTAL = Symbol.for('react.portal');
-const PROVIDER = Symbol.for('react.provider');
-const STRICT_MODE = Symbol.for('react.strict_mode');
-const SUSPENSE = Symbol.for('react.suspense');
-const VIEW_TRANSITION = Symbol.for('react.view_transition');
+const ACTIVITY = /* @__PURE__ */ Symbol.for('react.activity');
+const CONTEXT = /* @__PURE__ */ Symbol.for('react.context');
+const ELEMENT = /* @__PURE__ */ Symbol.for('react.transitional.element');
+const ERROR_BOUNDARY = /* @__PURE__ */ Symbol.for('scion.error-boundary');
+const FORWARD_REF = /* @__PURE__ */ Symbol.for('react.forward_ref');
+const FRAGMENT = /* @__PURE__ */ Symbol.for('react.fragment');
+const LAZY = /* @__PURE__ */ Symbol.for('react.lazy');
+const MEMO = /* @__PURE__ */ Symbol.for('react.memo');
+const MEMO_CACHE_SENTINEL = /* @__PURE__ */ Symbol.for('react.memo_cache_sentinel');
+const PORTAL = /* @__PURE__ */ Symbol.for('react.portal');
+const PROVIDER = /* @__PURE__ */ Symbol.for('react.provider');
+const STRICT_MODE = /* @__PURE__ */ Symbol.for('react.strict_mode');
+const SUSPENSE = /* @__PURE__ */ Symbol.for('react.suspense');
+const VIEW_TRANSITION = /* @__PURE__ */ Symbol.for('react.view_transition');
 
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const SUPPORTS_MOVE_BEFORE = typeof Element !== 'undefined' && 'moveBefore' in Element.prototype;
 
 let dirtyRoots: Root[] = [];
-const roots = new Set<Root>();
+const roots = /* @__PURE__ */ new Set<Root>();
 
 const EMPTY_CHILDREN: Fiber[] = [];
 const EMPTY_PROPS: Props = {};
@@ -442,9 +442,14 @@ const isUnmounted = (fiber: Fiber): boolean => (fiber.flags & FiberFlag.Unmounte
 
 // tree-shaken exports leave their flags false, so minifiers drop the guarded code.
 let hasActivity = false;
+let hasContext = false;
 let hasErrorBoundary = false;
+let hasForwardRef = false;
+let hasLazy = false;
+let hasMemo = false;
 let hasPortal = false;
 let hasSuspense = false;
+let hasTransition = false;
 let hasViewTransition = false;
 
 const enable = <Value>(value: Value, fill: () => void): Value => {
@@ -537,44 +542,64 @@ export const isValidElement = (value: any): value is VNode => {
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters
 export const createRef = <T>(): { current: T | null } => ({ current: null });
 
-export const forwardRef = (render: (props: Props, ref: any) => any) => ({
-	$$typeof: FORWARD_REF,
-	render,
-});
+export const forwardRef = /* @__PURE__ */ enable(
+	(render: (props: Props, ref: any) => any) => ({
+		$$typeof: FORWARD_REF,
+		render,
+	}),
+	() => {
+		hasForwardRef = true;
+	},
+);
 
-export const memo = (type: any, compare?: (previous: Props, next: Props) => boolean) => ({
-	$$typeof: MEMO,
-	compare,
-	type,
-});
+export const memo = /* @__PURE__ */ enable(
+	(type: any, compare?: (previous: Props, next: Props) => boolean) => ({
+		$$typeof: MEMO,
+		compare,
+		type,
+	}),
+	() => {
+		hasMemo = true;
+	},
+);
 
-export const lazy = (load: () => Promise<{ default: any }>) => {
-	const type = {
-		$$typeof: LAZY,
-		_load: load,
-		_status: 'uninitialized',
-		_value: undefined,
-	};
-	return Object.assign(type, {
-		_init: resolveLazy,
-		_payload: type,
-	});
-};
+export const lazy = /* @__PURE__ */ enable(
+	(load: () => Promise<{ default: any }>) => {
+		const type = {
+			$$typeof: LAZY,
+			_load: load,
+			_status: 'uninitialized',
+			_value: undefined,
+		};
+		return Object.assign(type, {
+			_init: resolveLazy,
+			_payload: type,
+		});
+	},
+	() => {
+		hasLazy = true;
+	},
+);
 
-export const createContext = <T>(defaultValue: T): Context<T> => {
-	// both fields close over the context under construction.
-	const context: Context<T> = {
-		$$typeof: CONTEXT,
-		Consumer: null,
-		Provider: null,
-		currentProvider: null,
-		currentValue: defaultValue,
-		_defaultValue: defaultValue,
-	};
-	context.Provider = { $$typeof: PROVIDER, _context: context };
-	context.Consumer = (props: Props) => props.children(useContext(context));
-	return context;
-};
+export const createContext = /* @__PURE__ */ enable(
+	<T>(defaultValue: T): Context<T> => {
+		// both fields close over the context under construction.
+		const context: Context<T> = {
+			$$typeof: CONTEXT,
+			Consumer: null,
+			Provider: null,
+			currentProvider: null,
+			currentValue: defaultValue,
+			_defaultValue: defaultValue,
+		};
+		context.Provider = { $$typeof: PROVIDER, _context: context };
+		context.Consumer = (props: Props) => props.children(useContext(context));
+		return context;
+	},
+	() => {
+		hasContext = true;
+	},
+);
 
 // #endregion
 
@@ -962,35 +987,40 @@ export const useEffectEvent = <Args extends unknown[], Return>(callback: (...arg
 
 export const useDebugValue = (_value: unknown, _format?: (value: unknown) => unknown) => {};
 
-export const startTransition = (callback: () => void) => {
-	const outer = transitionScope;
-	const scope = outer ?? { roots: [], types: [] };
-	transitionScope = scope;
-	batching++;
-	try {
-		callback();
-	} finally {
-		batching--;
-		transitionScope = outer;
-	}
-	// types added after a setState still belong to the update it scheduled.
-	if (outer === null && scope.types.length !== 0) {
-		for (const root of scope.roots) {
-			const types = (root.transitionTypes ??= []);
-			for (const type of scope.types) {
-				addType(types, type);
+export const startTransition = /* @__PURE__ */ enable(
+	(callback: () => void) => {
+		const outer = transitionScope;
+		const scope = outer ?? { roots: [], types: [] };
+		transitionScope = scope;
+		batching++;
+		try {
+			callback();
+		} finally {
+			batching--;
+			transitionScope = outer;
+		}
+		// types added after a setState still belong to the update it scheduled.
+		if (outer === null && scope.types.length !== 0) {
+			for (const root of scope.roots) {
+				const types = (root.transitionTypes ??= []);
+				for (const type of scope.types) {
+					addType(types, type);
+				}
 			}
 		}
-	}
-	if (transitionScheduled) {
-		return;
-	}
-	transitionScheduled = true;
-	setTimeout(() => {
-		transitionScheduled = false;
-		flushRoots();
-	}, 0);
-};
+		if (transitionScheduled) {
+			return;
+		}
+		transitionScheduled = true;
+		setTimeout(() => {
+			transitionScheduled = false;
+			flushRoots();
+		}, 0);
+	},
+	() => {
+		hasTransition = true;
+	},
+);
 
 /**
  * names the cause of the transition being started, so `<ViewTransition>` class maps and the browser's
@@ -1106,7 +1136,7 @@ export const createRoot = (
 			}
 			root.element = element;
 			// inside a transition the render waits with the rest of it.
-			if (transitionScope !== null) {
+			if (hasTransition && transitionScope !== null) {
 				root.fullRender = true;
 				scheduleRootWork(root, null);
 				return;
@@ -1122,7 +1152,9 @@ export const createRoot = (
 				return;
 			}
 
-			root.pendingCommit?.();
+			if (hasViewTransition) {
+				root.pendingCommit?.();
+			}
 			root.disposed = true;
 			root.queues = newCommitQueues();
 			for (const fiber of root.fibers) {
@@ -1135,13 +1167,17 @@ export const createRoot = (
 			runQueue(root.queues[CommitQueue.PassiveCleanup]);
 			root.queues = newCommitQueues();
 			root.fibers = [];
-			root.hidden.clear();
+			if (hasActivity) {
+				root.hidden.clear();
+			}
 			// release references held by pending work.
 			discardDirtyFibers(root);
 			root.scheduled = false;
-			runQueue(root.portalCleanups);
-			root.portalTargets.clear();
-			root.portalEvents.clear();
+			if (hasPortal) {
+				runQueue(root.portalCleanups);
+				root.portalTargets.clear();
+				root.portalEvents.clear();
+			}
 			if (DEV) {
 				root.element = null;
 				getDevtoolsHook()?.onCommitFiberRoot?.(root.id, root, null, false);
@@ -1847,7 +1883,7 @@ const nextChildNode = (children: Fiber[], start: number, end: Node | null): Node
 };
 
 const updateDirtyChildren = (fiber: Fiber, container: HostContainer, before: Node | null) => {
-	const mark = fiber.kind === FiberKind.Provider ? pushProvider(fiber) : -1;
+	const mark = hasContext && fiber.kind === FiberKind.Provider ? pushProvider(fiber) : -1;
 	const outerBoundary = enclosingBoundary;
 	if (hasViewTransition && fiber.kind === FiberKind.ViewTransition) {
 		enclosingBoundary = fiber;
@@ -1893,7 +1929,7 @@ const updateDirtyChildren = (fiber: Fiber, container: HostContainer, before: Nod
 		refreshFirstHost(fiber);
 		throw error;
 	} finally {
-		if (mark >= 0) {
+		if (hasContext && mark >= 0) {
 			popProviders(mark);
 		}
 		enclosingBoundary = outerBoundary;
@@ -2110,6 +2146,9 @@ const updateFiber = (
 				break;
 			}
 			case FiberKind.Provider: {
+				if (!hasContext) {
+					break;
+				}
 				const mark = pushProvider(fiber);
 
 				if (!mounting && !Object.is(previousProps.value, vnode.props.value)) {
@@ -2213,6 +2252,7 @@ const updateFiber = (
 			}
 			case FiberKind.Component: {
 				if (
+					hasMemo &&
 					fiber.type?.$$typeof === MEMO &&
 					!mounting &&
 					!forced &&
@@ -2256,12 +2296,14 @@ const updateFiber = (
 						}
 					} while ((fiber.flags & FiberFlag.RenderPhaseUpdate) !== 0);
 				} finally {
-					if (currentContext) {
-						unsubscribeContexts(fiber, currentContext.next);
-						currentContext.next = null;
-					} else {
-						unsubscribeContexts(fiber, fiber.contexts);
-						fiber.contexts = null;
+					if (hasContext) {
+						if (currentContext) {
+							unsubscribeContexts(fiber, currentContext.next);
+							currentContext.next = null;
+						} else {
+							unsubscribeContexts(fiber, fiber.contexts);
+							fiber.contexts = null;
+						}
 					}
 
 					truncateHooks(fiber, currentHook);
@@ -2304,7 +2346,7 @@ const componentOf = (fiber: Fiber) => {
 
 const renderComponent = (fiber: Fiber, props: Props) => {
 	const component = resolveComponent(fiber.type);
-	if (component?.$$typeof === FORWARD_REF) {
+	if (hasForwardRef && component?.$$typeof === FORWARD_REF) {
 		const { ref, ...componentProps } = props;
 		return component.render(componentProps, ref ?? null);
 	}
@@ -2314,11 +2356,11 @@ const renderComponent = (fiber: Fiber, props: Props) => {
 const resolveComponent = (source: any): any => {
 	let component = resolveType(source);
 	while (true) {
-		if (component?.$$typeof === LAZY) {
+		if (hasLazy && component?.$$typeof === LAZY) {
 			component = resolveType(resolveLazy(component));
 			continue;
 		}
-		if (component?.$$typeof === MEMO) {
+		if (hasMemo && component?.$$typeof === MEMO) {
 			component = resolveType(component.type);
 			continue;
 		}
@@ -2392,14 +2434,17 @@ const boundaryReset = (fiber: Fiber): (() => void) => {
 };
 
 const findUpdateBoundary = (fiber: Fiber, error: unknown): Fiber | undefined => {
+	if (!hasErrorBoundary && !hasSuspense) {
+		return undefined;
+	}
 	let parent = fiber.parent;
 	while (parent) {
-		if (parent.kind === FiberKind.ErrorBoundary && !isThenable(error)) {
+		if (hasErrorBoundary && parent.kind === FiberKind.ErrorBoundary && (!hasSuspense || !isThenable(error))) {
 			parent.caughtError = { value: error };
 			parent.root.onCaughtError?.(error);
 			return parent;
 		}
-		if (parent.kind === FiberKind.Suspense && isThenable(error)) {
+		if (hasSuspense && parent.kind === FiberKind.Suspense && isThenable(error)) {
 			return parent;
 		}
 		parent = parent.parent;
@@ -2435,8 +2480,8 @@ const rerenderFiber = (fiber: Fiber) => {
 	container ??= fiber.root.container;
 
 	// apply provider context outermost first.
-	const mark = providerStack.length;
-	if (providers) {
+	const mark = hasContext ? providerStack.length : 0;
+	if (hasContext && providers) {
 		for (let index = providers.length - 1; index >= 0; index--) {
 			pushProvider(providers[index]);
 		}
@@ -2449,7 +2494,9 @@ const rerenderFiber = (fiber: Fiber) => {
 		updateFiber(fiber, selfVNode(fiber), container, nextNode(fiber), UpdateFiber.Forced);
 	} finally {
 		enclosingBoundary = outerBoundary;
-		popProviders(mark);
+		if (hasContext) {
+			popProviders(mark);
+		}
 		if (fiber.firstHost !== previousFirstHost) {
 			refreshAncestorFirstHosts(fiber);
 		}
@@ -2505,57 +2552,30 @@ const kindOf = (value: Child): FiberKind => {
 	if (typeof type === 'function') {
 		return FiberKind.Component;
 	}
-	switch (type) {
-		case FRAGMENT:
-		case STRICT_MODE: {
-			return FiberKind.Fragment;
-		}
-		case ACTIVITY: {
-			if (hasActivity) {
-				return FiberKind.Activity;
-			}
-
-			break;
-		}
-		case SUSPENSE: {
-			if (hasSuspense) {
-				return FiberKind.Suspense;
-			}
-
-			break;
-		}
-		case ERROR_BOUNDARY: {
-			if (hasErrorBoundary) {
-				return FiberKind.ErrorBoundary;
-			}
-
-			break;
-		}
-		case PORTAL: {
-			if (hasPortal) {
-				return FiberKind.Portal;
-			}
-
-			break;
-		}
-		case VIEW_TRANSITION: {
-			if (hasViewTransition) {
-				return FiberKind.ViewTransition;
-			}
-
-			break;
-		}
+	if (type === FRAGMENT || type === STRICT_MODE) {
+		return FiberKind.Fragment;
 	}
-	switch (type?.$$typeof) {
-		case CONTEXT:
-		case PROVIDER: {
-			return FiberKind.Provider;
-		}
-		case FORWARD_REF:
-		case MEMO:
-		case LAZY: {
-			return FiberKind.Component;
-		}
+	if (hasActivity && type === ACTIVITY) {
+		return FiberKind.Activity;
+	}
+	if (hasSuspense && type === SUSPENSE) {
+		return FiberKind.Suspense;
+	}
+	if (hasErrorBoundary && type === ERROR_BOUNDARY) {
+		return FiberKind.ErrorBoundary;
+	}
+	if (hasPortal && type === PORTAL) {
+		return FiberKind.Portal;
+	}
+	if (hasViewTransition && type === VIEW_TRANSITION) {
+		return FiberKind.ViewTransition;
+	}
+	const tag = type?.$$typeof;
+	if (hasContext && (tag === CONTEXT || tag === PROVIDER)) {
+		return FiberKind.Provider;
+	}
+	if ((hasForwardRef && tag === FORWARD_REF) || (hasMemo && tag === MEMO) || (hasLazy && tag === LAZY)) {
+		return FiberKind.Component;
 	}
 	throw new Error(`unsupported element type: ${String(type)}`);
 };
@@ -2710,7 +2730,9 @@ const replayHostOps = (ops: any[]) => {
 					break;
 				}
 				case HostOp.Show: {
-					showChildren(ops[index + 1]);
+					if (hasActivity) {
+						showChildren(ops[index + 1]);
+					}
 					break;
 				}
 				case HostOp.Text: {
@@ -2839,20 +2861,22 @@ const unmountFiberTree = (fiber: Fiber) => {
 	}
 
 	fiber.flags |= FiberFlag.Unmounted;
-	if (fiber.kind === FiberKind.Activity) {
+	if (hasActivity && fiber.kind === FiberKind.Activity) {
 		fiber.root.hidden.delete(fiber);
 	}
 	if (hasViewTransition && fiber.kind === FiberKind.ViewTransition && isExplicitName(fiber.props.name)) {
 		namedBoundaries--;
 	}
-	unsubscribeContexts(fiber, fiber.contexts);
-	fiber.contexts = null;
+	if (hasContext) {
+		unsubscribeContexts(fiber, fiber.contexts);
+		fiber.contexts = null;
+	}
 	queueHookCleanups(fiber);
 	for (const child of fiber.children) {
 		unmountFiberTree(child);
 	}
 	queueRefDetach(fiber);
-	if (fiber.portalStart && fiber.portalEnd) {
+	if (hasPortal && fiber.portalStart && fiber.portalEnd) {
 		const start = fiber.portalStart;
 		const end = fiber.portalEnd;
 		fiber.root.queues[CommitQueue.Removal].push(() => removeRange(start, end));
@@ -2885,7 +2909,7 @@ const unmountFiber = (fiber: Fiber) => {
 // #region activity
 
 const isDeactivated = (fiber: Fiber): boolean => {
-	if (fiber.root.hidden.size === 0) {
+	if (!hasActivity || fiber.root.hidden.size === 0) {
 		return false;
 	}
 	let parent = fiber.parent;
@@ -3168,7 +3192,7 @@ const setProp = (element: HostElement, name: string, value: any, previous: any, 
 };
 
 // attributes that React writes with mechanically hyphenated names.
-const hyphenatedAttributes = new Set([
+const hyphenatedAttributes = /* @__PURE__ */ new Set([
 	'acceptCharset',
 	'alignmentBaseline',
 	'baselineShift',
@@ -3253,7 +3277,7 @@ const writeAttribute = (element: HostElement, name: string, value: string | null
 	}
 };
 
-const booleanishAttributes = new Set([
+const booleanishAttributes = /* @__PURE__ */ new Set([
 	'autoReverse',
 	'contentEditable',
 	'draggable',
@@ -3268,7 +3292,7 @@ const isWritableValue = (value: unknown): boolean =>
 
 const isAttributeValue = (value: unknown): boolean => isWritableValue(value) && typeof value !== 'boolean';
 
-const unitless = new Set([
+const unitless = /* @__PURE__ */ new Set([
 	'aspectRatio',
 	'flex',
 	'flexGrow',
@@ -3744,7 +3768,7 @@ interface TransitionPlan {
 // mounted boundaries with an explicit name; pairs are only searched for while there are some.
 let namedBoundaries = 0;
 let nextAutoName = 0;
-const autoNames = new WeakMap<Fiber, string>();
+const autoNames = /* @__PURE__ */ new WeakMap<Fiber, string>();
 // the document's running view transition, which later transition work waits behind.
 let activeTransition: ViewTransition | null = null;
 const waitingRoots: Root[] = [];
@@ -3788,7 +3812,7 @@ const noteMutation = () => {
 };
 
 // `setProp` writes nothing for these, and handlers swap on every render without changing a pixel.
-const invisibleProps = new Set([
+const invisibleProps = /* @__PURE__ */ new Set([
 	'autoFocus',
 	'children',
 	'key',
