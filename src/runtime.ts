@@ -21,8 +21,12 @@ const enum HostOp {
 	Props,
 	// element
 	RestoreControlled,
+	// element, value (replaces element textContent)
+	SetText,
 	// activity fiber
 	Show,
+	// element, value (updates existing sole text node in place)
+	SoleText,
 	// text node, value
 	Text,
 }
@@ -205,6 +209,8 @@ interface FiberBase<
 	parent: Fiber | null;
 	root: Root;
 	slot: number;
+	// non-null when a host fiber manages a single text node without allocating a text fiber.
+	soleText: string | null;
 
 	props: Props;
 	// text fibers keep their string here; every other kind keeps its element type.
@@ -417,6 +423,7 @@ const createFiberNode = <Kind extends FiberKind, NodeType extends HostElement | 
 		resetError: undefined,
 		root,
 		slot: 0,
+		soleText: null,
 		type,
 	};
 };
@@ -2090,16 +2097,24 @@ const soleTextValue = (children: any): string | null => {
 };
 
 const mountSoleText = (fiber: HostFiber, value: string) => {
-	const element = fiber.node;
-	element.textContent = value;
-
-	// oxlint-disable-next-line typescript/no-unsafe-type-assertion
-	const node = element.firstChild as Text;
-
-	fiber.children = [createFiberNode(FiberKind.Text, node, fiber, value, fiber.root, value)];
+	fiber.node.textContent = value;
+	fiber.soleText = value;
 };
 
 const updateSoleText = (fiber: HostFiber, value: string): boolean => {
+	if (fiber.soleText !== null) {
+		if (fiber.soleText !== value) {
+			fiber.soleText = value;
+			if (detached) {
+				fiber.node.textContent = value;
+			} else {
+				fiber.root.ops.push(HostOp.SoleText, fiber.node, value);
+				noteMutation();
+			}
+		}
+		return true;
+	}
+
 	if (fiber.children.length !== 1) {
 		return false;
 	}
@@ -2246,8 +2261,11 @@ const updateFiber = (
 						break;
 					}
 					// markup replaces the child nodes, so their fibers go now.
-					if (vnode.props.dangerouslySetInnerHTML && fiber.children.length !== 0) {
-						discardChildren(fiber);
+					if (vnode.props.dangerouslySetInnerHTML) {
+						fiber.soleText = null;
+						if (fiber.children.length !== 0) {
+							discardChildren(fiber);
+						}
 					}
 					// rejected while rendering, where a boundary can catch it, rather than at commit.
 					assertStyleObject(vnode.props.style);
@@ -2269,12 +2287,38 @@ const updateFiber = (
 				if (!vnode.props.dangerouslySetInnerHTML) {
 					const children = vnode.props.children;
 					const soleText = soleTextValue(children);
-					// a fresh element takes the text path outright; an update falls back to the
-					// full diff when the existing child is not already a lone text fiber.
+					// a host with a lone string child skips allocating a text fiber and wrapper.
 					if (soleText !== null && mounting) {
 						mountSoleText(fiber, soleText);
+					} else if (soleText !== null && fiber.soleText === null && fiber.children.length === 0) {
+						fiber.soleText = soleText;
+						if (detached) {
+							element.textContent = soleText;
+						} else {
+							fiber.root.ops.push(HostOp.SetText, element, soleText);
+							noteMutation();
+						}
 					} else if (soleText === null || !updateSoleText(fiber, soleText)) {
-						fiber.children = reconcileInnerChildren(fiber, children, element, null);
+						if (fiber.soleText !== null) {
+							if (children == null || children === '' || typeof children === 'boolean') {
+								fiber.soleText = null;
+								if (detached) {
+									element.textContent = '';
+								} else {
+									fiber.root.ops.push(HostOp.SetText, element, '');
+									noteMutation();
+								}
+							} else {
+								const text = fiber.soleText;
+								fiber.soleText = null;
+								// oxlint-disable-next-line typescript/no-unsafe-type-assertion
+								const node = element.firstChild as Text;
+								fiber.children = [createFiberNode(FiberKind.Text, node, fiber, text, fiber.root, text)];
+								fiber.children = reconcileInnerChildren(fiber, children, element, null);
+							}
+						} else {
+							fiber.children = reconcileInnerChildren(fiber, children, element, null);
+						}
 					}
 				}
 				if (vnode.props.value != null || vnode.props.checked != null) {
@@ -2951,7 +2995,7 @@ const applyHostOps = (ops: any[]) => {
 };
 
 // entries per op, opcode included, indexed by `HostOp`.
-const hostOpWidths = [4, 5, 2, 2, 3];
+const hostOpWidths = [4, 5, 2, 3, 2, 3, 3];
 
 // render already treated every op as done, so one that throws can't stop the ones after it.
 const replayHostOps = (ops: any[]) => {
@@ -2972,10 +3016,19 @@ const replayHostOps = (ops: any[]) => {
 					restoreControlled(ops[index + 1]);
 					break;
 				}
+				case HostOp.SetText: {
+					ops[index + 1].textContent = ops[index + 2];
+					break;
+				}
 				case HostOp.Show: {
 					if (hasActivity) {
 						showChildren(ops[index + 1]);
 					}
+					break;
+				}
+				case HostOp.SoleText: {
+					// oxlint-disable-next-line typescript/no-unsafe-type-assertion
+					(ops[index + 1].firstChild as Text).data = ops[index + 2];
 					break;
 				}
 				case HostOp.Text: {
