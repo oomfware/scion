@@ -77,6 +77,27 @@ test('a controlled input snaps back when its handler refuses the edit', async ()
 	);
 });
 
+test('a controlled select snaps back when its handler refuses the change', async () => {
+	await expectAgreement(
+		async (scenario) => {
+			const Frozen = () => (
+				<select value="a" onChange={() => {}}>
+					<option value="a">a</option>
+					<option value="b">b</option>
+				</select>
+			);
+			await scenario.render(<Frozen />);
+			const select = scenario.container.querySelector('select')!;
+			await scenario.act(() => {
+				select.value = 'b';
+				select.dispatchEvent(new Event('change', { bubbles: true }));
+			});
+			scenario.log('after refused change', select.value);
+		},
+		{ compareDom: false },
+	);
+});
+
 test('a controlled checkbox snaps back when its handler refuses the toggle', async () => {
 	await expectAgreement(
 		async (scenario) => {

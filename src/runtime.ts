@@ -3679,10 +3679,12 @@ const setStyle = (
 
 const eventNames: Record<string, string> = {
 	Blur: 'focusout',
-	Change: 'input',
 	DoubleClick: 'dblclick',
 	Focus: 'focusin',
 };
+
+const isChangeEventTarget = (target: EventTarget | null): boolean =>
+	target instanceof HTMLSelectElement || (target instanceof HTMLInputElement && target.type === 'file');
 
 const handlerKey = (name: string, capture: boolean): `__scion$${string}` => {
 	return `__scion$${name}${capture ? 'Capture' : ''}`;
@@ -3713,21 +3715,41 @@ const paintSyntheticSurface = (event: ScionEvent) => {
 	}
 };
 
+const invokeRecord = (record: HandlerRecord | undefined, event: ScionEvent) => {
+	if (record && event.__scionDispatch! >= record.attachedAt) {
+		paintSyntheticSurface(event);
+		record.handler(event);
+	}
+};
+
 const createEventProxy = (capture: boolean) => {
 	return (event: ScionEvent): void => {
 		// oxlint-disable-next-line typescript/no-unsafe-type-assertion
 		const element = event.currentTarget as HostElement;
-		const record = element[handlerKey(event.type, capture)];
 
 		// stamp events even if the handler was removed during propagation.
 		event.__scionDispatch ??= eventClock++;
 		try {
-			if (record && event.__scionDispatch >= record.attachedAt) {
-				paintSyntheticSurface(event);
-				record.handler(event);
+			switch (event.type) {
+				case 'input': {
+					invokeRecord(element[handlerKey('input', capture)], event);
+					if (!isChangeEventTarget(event.target)) {
+						invokeRecord(element[handlerKey('change', capture)], event);
+					}
+					break;
+				}
+				case 'change': {
+					if (isChangeEventTarget(event.target)) {
+						invokeRecord(element[handlerKey('change', capture)], event);
+					}
+					break;
+				}
+				default: {
+					invokeRecord(element[handlerKey(event.type, capture)], event);
+				}
 			}
 		} finally {
-			if (event.type === 'input' && isControlled(element)) {
+			if ((event.type === 'input' || event.type === 'change') && isControlled(element)) {
 				queueMicrotask(() => {
 					const root = element.__scionFiber?.root;
 					// the props of a pass awaiting its commit aren't on screen yet, so restore with it.
@@ -3764,7 +3786,14 @@ const setEvent = (element: HostElement, prop: string, handler: any, fiber: Fiber
 	if (typeof handler !== 'function') {
 		if (element[key]) {
 			delete element[key];
-			element.removeEventListener(name, proxy, capture);
+			if (name === 'change') {
+				element.removeEventListener('change', proxy, capture);
+				if (!element[handlerKey('input', capture)]) {
+					element.removeEventListener('input', proxy, capture);
+				}
+			} else if (name !== 'input' || !element[handlerKey('change', capture)]) {
+				element.removeEventListener(name, proxy, capture);
+			}
 		}
 		return;
 	}
@@ -3774,10 +3803,17 @@ const setEvent = (element: HostElement, prop: string, handler: any, fiber: Fiber
 	if (record === undefined) {
 		if (hasPortal) {
 			registerPortalEvent(fiber.root, name);
+			if (name === 'change') {
+				registerPortalEvent(fiber.root, 'input');
+			}
 		}
 
 		element[key] = { attachedAt: eventClock, handler };
 		element.addEventListener(name, proxy, capture);
+		// text-like inputs drive onChange from `input`; select and file inputs drive it from `change`.
+		if (name === 'change') {
+			element.addEventListener('input', proxy, capture);
+		}
 	} else {
 		record.handler = handler;
 	}
@@ -3846,8 +3882,19 @@ const dispatchPortalEvent = (
 		if (event.cancelBubble || invoked.has(fiber) || nativePath.has(fiber.node)) {
 			continue;
 		}
-		const record = fiber.node[handlerKey(name, capture)];
-		if (!record || dispatch < record.attachedAt) {
+		const primary =
+			name === 'change'
+				? isChangeEventTarget(event.target)
+					? fiber.node[handlerKey('change', capture)]
+					: undefined
+				: fiber.node[handlerKey(name, capture)];
+		const secondary =
+			name === 'input' && !isChangeEventTarget(event.target)
+				? fiber.node[handlerKey('change', capture)]
+				: undefined;
+		const runPrimary = primary !== undefined && dispatch >= primary.attachedAt;
+		const runSecondary = secondary !== undefined && dispatch >= secondary.attachedAt;
+		if (!runPrimary && !runSecondary) {
 			continue;
 		}
 		invoked.add(fiber);
@@ -3856,7 +3903,12 @@ const dispatchPortalEvent = (
 			value: fiber.node,
 		});
 		paintSyntheticSurface(event);
-		record.handler(event);
+		if (runPrimary) {
+			primary.handler(event);
+		}
+		if (runSecondary) {
+			secondary.handler(event);
+		}
 	}
 	Reflect.deleteProperty(event, 'currentTarget');
 };

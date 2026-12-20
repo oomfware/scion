@@ -218,6 +218,55 @@ test('onChange fires on input for a text field', async () => {
 	});
 });
 
+test('onChange and onInput coexist on the same element in React order', async () => {
+	await expectAgreement(async (scenario) => {
+		const Component = ({ withInput }: { withInput: boolean }) => (
+			<input
+				onChange={(event) => scenario.log('change', event.currentTarget.value)}
+				onInput={withInput ? (event) => scenario.log('input', event.currentTarget.value) : undefined}
+			/>
+		);
+		await scenario.render(<Component withInput />);
+		const input = scenario.container.querySelector('input')!;
+		await scenario.act(() => {
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'a');
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+		});
+		await scenario.render(<Component withInput={false} />);
+		await scenario.act(() => {
+			Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'b');
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+		});
+	});
+});
+
+test('onChange fires on native change for select and file inputs and bubbles to form', async () => {
+	await expectAgreement(async (scenario) => {
+		await scenario.render(
+			<form onChange={() => scenario.log('form change')}>
+				<select
+					defaultValue="a"
+					onChange={(event) => scenario.log('select change', event.currentTarget.value)}
+					onInput={(event) => scenario.log('select input', event.currentTarget.value)}
+				>
+					<option value="a">a</option>
+					<option value="b">b</option>
+				</select>
+				<input type="file" onChange={() => scenario.log('file change')} />
+			</form>,
+		);
+		const select = scenario.container.querySelector('select')!;
+		const file = scenario.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+		await scenario.act(() => {
+			select.value = 'b';
+			select.dispatchEvent(new Event('input', { bubbles: true }));
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+			file.dispatchEvent(new Event('change', { bubbles: true }));
+		});
+	});
+});
+
 test('keyboard handlers receive the key', async () => {
 	await expectAgreement(async (scenario) => {
 		await scenario.render(<input onKeyDown={(event) => scenario.log('key', event.key)} />);
