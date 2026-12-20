@@ -324,7 +324,7 @@ interface Context<T> {
 
 // #region constants and state
 
-export const version = '19.2.8-scion';
+export const version = '19.3.0-scion';
 
 const ACTIVITY = /* @__PURE__ */ Symbol.for('react.activity');
 const CONTEXT = /* @__PURE__ */ Symbol.for('react.context');
