@@ -79,14 +79,15 @@ const fiberKindName = (kind: FiberKind): string => fiberKindNames[kind];
 
 const enum FiberFlag {
 	Empty = 0,
-	ForceUpdate = 1 << 0,
-	Hidden = 1 << 1,
-	RenderPhaseUpdate = 1 << 2,
+	CustomElement = 1 << 0,
+	ForceUpdate = 1 << 1,
+	Hidden = 1 << 2,
 	Queued = 1 << 3,
+	RenderPhaseUpdate = 1 << 4,
 	// a descendant carries ForceUpdate, so this fiber cannot bail out.
-	SubtreeDirty = 1 << 4,
-	Svg = 1 << 5,
-	Unmounted = 1 << 6,
+	SubtreeDirty = 1 << 5,
+	Svg = 1 << 6,
+	Unmounted = 1 << 7,
 }
 
 const enum HostPropsDiff {
@@ -2350,7 +2351,10 @@ const updateFiber = (
 						}
 					}
 				}
-				if (vnode.props.value != null || vnode.props.checked != null) {
+				if (
+					(fiber.flags & FiberFlag.CustomElement) === 0 &&
+					(vnode.props.value != null || vnode.props.checked != null)
+				) {
 					if (mounting) {
 						restoreControlled(element);
 					} else {
@@ -2956,13 +2960,19 @@ const createFiber = (
 		}
 		case FiberKind.Host: {
 			const isSvg = hostNamespace(container, type) !== HTML_NAMESPACE;
+			const isOption = typeof value !== 'string' ? value.props.is : undefined;
 			const element: HostElement = isSvg
 				? document.createElementNS(SVG_NAMESPACE, type)
-				: document.createElement(type);
+				: isOption != null
+					? document.createElement(type, { is: String(isOption) })
+					: document.createElement(type);
 			insertNode(root, container, element, before);
 			const fiber = createFiberNode(kind, element, parent, value, root, type);
 			if (isSvg) {
 				fiber.flags |= FiberFlag.Svg;
+			}
+			if (type.includes('-') || isOption != null) {
+				fiber.flags |= FiberFlag.CustomElement;
 			}
 			return fiber;
 		}
@@ -3528,6 +3538,20 @@ const setProp = (element: HostElement, name: string, value: any, previous: any, 
 			}
 			return;
 		}
+	}
+
+	if (name.startsWith('on')) {
+		setEvent(element, name, value, fiber);
+		return;
+	}
+
+	if ((fiber.flags & FiberFlag.CustomElement) !== 0 && name in element) {
+		// oxlint-disable-next-line typescript/no-unsafe-type-assertion
+		(element as any)[name] = value;
+		return;
+	}
+
+	switch (name) {
 		case 'value': {
 			setControlledValue(element, value);
 			return;
@@ -3546,11 +3570,6 @@ const setProp = (element: HostElement, name: string, value: any, previous: any, 
 			setDefault(element, name, value, previous);
 			return;
 		}
-	}
-
-	if (name.startsWith('on')) {
-		setEvent(element, name, value, fiber);
-		return;
 	}
 
 	if (name.startsWith('aria-') || name.startsWith('data-')) {

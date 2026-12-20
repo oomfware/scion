@@ -369,3 +369,70 @@ test('a dom write that throws at commit does not drop the rest of that commit', 
 	expect(result.uncaught).toHaveLength(1);
 	expect(result.snapshots[0][1]).toContain('#text "extra"');
 });
+
+test('custom elements receive matching properties directly and unknown props as attributes', async () => {
+	const tag = 'scion-test-widget';
+	if (!customElements.get(tag)) {
+		class TestWidget extends HTMLElement {
+			#active: unknown;
+			#items: unknown;
+			#value: unknown;
+
+			get active() {
+				return this.#active;
+			}
+			set active(next: unknown) {
+				this.#active = next;
+			}
+			get items() {
+				return this.#items;
+			}
+			set items(next: unknown) {
+				this.#items = next;
+			}
+			get value() {
+				return this.#value;
+			}
+			set value(next: unknown) {
+				this.#value = next;
+			}
+		}
+		customElements.define(tag, TestWidget);
+	}
+
+	await expectAgreement(async (scenario) => {
+		const Widget = tag as any;
+		await scenario.render(
+			<Widget
+				active
+				class="box"
+				data-tag="1"
+				items={[1, 2]}
+				label="hello"
+				style={{ color: 'red' }}
+				value={{ nested: true }}
+			/>,
+		);
+		const element = scenario.container.querySelector(tag) as HTMLElement & {
+			active: unknown;
+			items: unknown;
+			value: unknown;
+		};
+		scenario.log(
+			'mounted',
+			JSON.stringify({ active: element.active, items: element.items, value: element.value }),
+		);
+		scenario.snapshot('mounted');
+
+		await scenario.render(<Widget active={false} class="box-2" items={[3]} value={{ nested: false }} />);
+		scenario.log(
+			'updated',
+			JSON.stringify({ active: element.active, items: element.items, value: element.value }),
+		);
+		scenario.snapshot('updated');
+
+		await scenario.render(<Widget />);
+		scenario.log('cleared', String(element.active), String(element.items), String(element.value));
+		scenario.snapshot('cleared');
+	});
+});
