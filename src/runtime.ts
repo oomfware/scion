@@ -17,12 +17,8 @@ const enum EffectKind {
 const enum HostOp {
 	// container, node, before
 	Insert,
-	// a removal cancelled by a reconcile pass that failed; one operand wide
-	Noop,
 	// element, previous props, next props, fiber
 	Props,
-	// node
-	Remove,
 	// element
 	RestoreControlled,
 	// activity fiber
@@ -1613,30 +1609,6 @@ const unwrapSoleFragment = (children: any): any => {
 	return children;
 };
 
-// detach dropped nodes before mounting replacements to reduce live DOM work.
-const detachDropped = (previous: Fiber[], pass: number, end: Node | null, ops: any[]) => {
-	const detach = (node: ChildNode) => {
-		// keep the reconciliation anchor attached.
-		if (node !== end) {
-			ops.push(HostOp.Remove, node);
-			noteMutation();
-		}
-	};
-
-	for (const fiber of previous) {
-		if (fiber.pass !== pass) {
-			forEachNode(fiber, detach);
-		}
-	}
-};
-
-// the dropped fibers stay mounted when their pass fails, so their nodes must stay too.
-const cancelDetached = (ops: any[], start: number, end: number) => {
-	for (let index = start; index < end; index += 2) {
-		ops[index] = HostOp.Noop;
-	}
-};
-
 // finds the next claimed child that stays in place.
 const nextKeptChild = (matches: Array<Fiber | undefined>, moves: Int32Array | null, from: number): number => {
 	for (let index = from; index < matches.length; index++) {
@@ -1676,8 +1648,6 @@ const reconcileChildren = (
 	let moves: Int32Array | null = null;
 	let moved = false;
 	const ops = root.ops;
-	let detachStart = 0;
-	let detachEnd = 0;
 
 	try {
 		// plan matches before placement so anchors use valid claims.
@@ -1685,9 +1655,6 @@ const reconcileChildren = (
 			matches = [];
 			if (matchChildren(previous, values, matches, pass)) {
 				moves = markMovedChildren(matches);
-				detachStart = ops.length;
-				detachDropped(previous, pass, end, ops);
-				detachEnd = ops.length;
 			}
 		}
 
@@ -1736,8 +1703,6 @@ const reconcileChildren = (
 				unmountFiber(fiber);
 			}
 		}
-
-		cancelDetached(ops, detachStart, detachEnd);
 
 		throw error;
 	} finally {
@@ -2704,7 +2669,7 @@ const applyHostOps = (ops: any[]) => {
 };
 
 // entries per op, opcode included, indexed by `HostOp`.
-const hostOpWidths = [4, 2, 5, 2, 2, 2, 3];
+const hostOpWidths = [4, 5, 2, 2, 3];
 
 // render already treated every op as done, so one that throws can't stop the ones after it.
 const replayHostOps = (ops: any[]) => {
@@ -2719,10 +2684,6 @@ const replayHostOps = (ops: any[]) => {
 				}
 				case HostOp.Props: {
 					updateProps(ops[index + 1], ops[index + 2], ops[index + 3], ops[index + 4]);
-					break;
-				}
-				case HostOp.Remove: {
-					removeNode(ops[index + 1]);
 					break;
 				}
 				case HostOp.RestoreControlled: {
