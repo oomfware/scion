@@ -944,7 +944,7 @@ export const useId = (): string => {
 		pushHook<MemoHook>({
 			kind: HookKind.Memo,
 			next: null,
-			value: `:r${currentFiber!.root.nextId++}:`,
+			value: `_r_${(currentFiber!.root.nextId++).toString(32)}_`,
 		});
 
 	return hook.value;

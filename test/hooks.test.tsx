@@ -255,6 +255,10 @@ test('useId is stable across renders and unique across instances', async () => {
 		helper.log('unique', String(new Set(ids).size === ids.length));
 		helper.log('non-empty', String(ids.every(Boolean)));
 		helper.log(
+			'css identifier',
+			String(ids.every((id) => helper.container.querySelector(`#${id}`) !== null)),
+		);
+		helper.log(
 			'label matches',
 			String(
 				[...helper.container.querySelectorAll('label')].every((label, index) => label.htmlFor === ids[index]),
