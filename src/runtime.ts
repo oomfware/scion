@@ -221,7 +221,7 @@ interface FiberBase<
 
 	// reconcile pass that most recently claimed this fiber.
 	pass: number;
-	flags: FiberFlag;
+	flags: number;
 
 	contexts: ContextLink | null;
 	// fibers that read this provider's value, on provider fibers only.
